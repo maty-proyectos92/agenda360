@@ -1,0 +1,90 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data;
+    }
+
+    function belongsToEmpresa(empresaId) {
+      return isAuthenticated() && getUserData().empresaId == empresaId;
+    }
+
+    function hasRole(empresaId, roles) {
+      return belongsToEmpresa(empresaId) && getUserData().rol in roles;
+    }
+
+    function isAdmin(empresaId) {
+      return hasRole(empresaId, ['administrador']);
+    }
+
+    function isAdminOrSupervisor(empresaId) {
+      return hasRole(empresaId, ['administrador', 'supervisor']);
+    }
+
+    function canManageTurnos(empresaId) {
+      return hasRole(empresaId, ['administrador', 'supervisor', 'recepcionista']);
+    }
+
+    match /usuarios/{uid} {
+      allow read: if isAuthenticated() && (
+        request.auth.uid == uid ||
+        belongsToEmpresa(resource.data.empresaId)
+      );
+      allow create: if false;
+      allow update: if isAuthenticated() && request.auth.uid == uid
+        && !request.resource.data.diff(resource.data).affectedKeys()
+            .hasAny(['rol', 'empresaId']);
+      allow delete: if false;
+    }
+
+    match /empresas/{empresaId} {
+      allow read: if belongsToEmpresa(empresaId);
+      allow update: if isAdmin(empresaId);
+      allow create, delete: if false;
+
+      match /sucursales/{sucursalId} {
+        allow read: if belongsToEmpresa(empresaId);
+        allow write: if isAdminOrSupervisor(empresaId);
+      }
+
+      match /clientes/{clienteId} {
+        allow read: if belongsToEmpresa(empresaId);
+        allow create, update: if canManageTurnos(empresaId);
+        allow delete: if isAdmin(empresaId);
+      }
+
+      match /profesionales/{profesionalId} {
+        allow read: if belongsToEmpresa(empresaId);
+        allow write: if isAdminOrSupervisor(empresaId);
+      }
+
+      match /servicios/{servicioId} {
+        allow read: if belongsToEmpresa(empresaId);
+        allow write: if isAdminOrSupervisor(empresaId);
+      }
+
+      match /turnos/{turnoId} {
+        allow read: if belongsToEmpresa(empresaId);
+        allow create: if canManageTurnos(empresaId);
+        allow update: if canManageTurnos(empresaId) ||
+          (hasRole(empresaId, ['profesional']) &&
+           resource.data.profesionalId == request.auth.uid);
+        allow delete: if isAdmin(empresaId);
+      }
+
+      match /configuracion/{configId} {
+        allow read: if belongsToEmpresa(empresaId);
+        allow write: if isAdmin(empresaId);
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
